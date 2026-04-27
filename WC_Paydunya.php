@@ -91,21 +91,6 @@ class WC_Paydunya extends WC_Payment_Gateway
     //   }
     // }
 
-    if (isset($_REQUEST["token"]) && $_REQUEST["token"]  <> "") {
-      $token = trim($_REQUEST["token"]);
-      $this->check_paydunya_response($token);
-    } else {
-      $query_str = $_SERVER['QUERY_STRING'];
-      parse_str($query_str, $query_str_arr); // Convertir la chaîne en tableau associatif
-    // Vérifier si le paramètre 'token' existe
-    if (isset($query_str_arr['token'])) {
-        $token = trim($query_str_arr['token']); // Récupérer et nettoyer le token
-        if (!empty($token)) {
-            $this->check_paydunya_response($token); // Appeler la fonction avec le token
-        }
-    }
-    }
-
     if (version_compare(WOOCOMMERCE_VERSION, '2.0.0', '>=')) {
       add_action('woocommerce_update_options_payment_gateways_' . $this->id, array(&$this, 'process_admin_options'));
     } else {
@@ -298,9 +283,9 @@ class WC_Paydunya extends WC_Payment_Gateway
         "website_url" => get_site_url()
       ),
       "actions" => array(
-        "cancel_url" => $redirect_url,
+        "cancel_url"   => $redirect_url,
         "callback_url" => get_site_url() . '/?wc-api=WC_Paydunya',
-        "return_url" => $redirect_url
+        "return_url"   => get_site_url() . '/?wc-api=WC_Paydunya',
       ),
       "custom_data" => array(
         "order_id" => $order->get_id(),
@@ -520,6 +505,16 @@ class WC_Paydunya extends WC_Payment_Gateway
 
   public function callback_handler()
   {
+    // GET: customer return redirect from PayDunya (SEC-3 / SEC-7 fix)
+    if ($_SERVER['REQUEST_METHOD'] === 'GET') {
+      $token = isset($_GET['token']) ? sanitize_text_field(wp_unslash($_GET['token'])) : '';
+      if ($token !== '') {
+        $this->check_paydunya_response($token);
+      }
+      return;
+    }
+
+    // POST: server-to-server IPN from PayDunya
     try {
       $order_id = absint($_POST['data']['custom_data']['order_id'] ?? 0);
       $status   = sanitize_key($_POST['data']['status'] ?? '');

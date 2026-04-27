@@ -102,6 +102,7 @@ __*You can select the radio button next to the PAYDUNYA from the list of payment
 ## = 2.1.0 =
 -   **Security (CVE-1)** : removed `CURLOPT_SSL_VERIFYPEER = false`. All PayDunya API calls now use `wp_remote_post()` / `wp_remote_get()`, which validate the TLS certificate via the WordPress CA bundle.
 -   **Security (CVE-2)** : the IPN webhook (`callback_handler`) no longer relies on a static hash derived from the master key. Payment status is now independently re-verified by querying the PayDunya `/confirm/{token}` API endpoint. Replay attack protection added via idempotency check.
+-   **Security (SEC-3 / SEC-7)** : payment token processing removed from the class constructor. The `return_url` now points to the dedicated WC API endpoint (`/?wc-api=WC_Paydunya`); `callback_handler` dispatches between GET (customer return) and POST (IPN) requests. `$_REQUEST` replaced by `$_GET`.
 -   Refactoring: added private `get_api_headers()` method to centralise sandbox/live API key logic.
 -   Sanitised `$_POST` inputs in `callback_handler` (`absint`, `sanitize_key`).
 
