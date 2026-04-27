@@ -114,6 +114,17 @@ class WC_Paydunya extends WC_Payment_Gateway
     add_action('woocommerce_api_' . strtolower(get_class($this)), array($this, 'callback_handler'));
   }
 
+  private function get_api_headers(): array
+  {
+    $is_sandbox = ($this->settings['sandbox'] ?? '') === 'yes';
+    return [
+      'PAYDUNYA-MASTER-KEY'  => $this->live_master_key,
+      'PAYDUNYA-PRIVATE-KEY' => $is_sandbox ? $this->test_private_key : $this->live_private_key,
+      'PAYDUNYA-TOKEN'       => $is_sandbox ? $this->test_token       : $this->live_token,
+      'Content-Type'         => 'application/json',
+    ];
+  }
+
   function sendsms($number, $message)
   {
     // Use WordPress's built-in `add_query_arg` function to replace placeholders
@@ -310,56 +321,35 @@ class WC_Paydunya extends WC_Payment_Gateway
 
   function post_to_url($url, $data, $order_id)
   {
-    
-    $json = json_encode($data);
-
-    $ch = curl_init();
-
-    $master_key = $this->live_master_key;
-    $private_key = "";
-    $token = "";
-
-    if ($this->settings['sandbox'] == "yes") {
-      $private_key = $this->test_private_key;
-      $token = $this->test_token;
-    } else {
-      $private_key = $this->live_private_key;
-      $token = $this->live_token;
-    }
-
-    curl_setopt($ch, CURLOPT_URL, $url);
-    curl_setopt($ch, CURLOPT_HEADER, 0);
-    curl_setopt($ch, CURLOPT_POST, true);
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, 0);
-    curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
-    curl_setopt($ch, CURLOPT_POSTFIELDS, $json);
-    curl_setopt($ch, CURLOPT_HTTPHEADER, array(
-      "PAYDUNYA-MASTER-KEY: $master_key",
-      "PAYDUNYA-PRIVATE-KEY: $private_key",
-      "PAYDUNYA-TOKEN: $token"
-    ));
-
-    $response = curl_exec($ch);
-    $response_decoded = json_decode($response);
+    $response = wp_remote_post($url, [
+      'headers' => $this->get_api_headers(),
+      'body'    => wp_json_encode($data),
+      'timeout' => 30,
+    ]);
 
     WC()->session->set('paydunya_wc_oder_id', $order_id);
 
-    if ($response_decoded->response_code && $response_decoded->response_code == "00") {
-      $order = new WC_Order($order_id);
-      
-
-      $order->add_order_note("PAYDUNYA Token: " . $response_decoded->token);
-      return $response_decoded->response_text;
-    } else {
-      global $woocommerce;
-      $url = wc_get_checkout_url();
-      if (strstr($url, "?")) {
-        return $url . "&paydunya=" . $response_decoded->response_text;
-      } else {
-        return $url . "?paydunya=" . $response_decoded->response_text;
-      }
+    if (is_wp_error($response)) {
+      error_log('PayDunya post_to_url: ' . $response->get_error_message());
+      $checkout_url = wc_get_checkout_url();
+      $sep = strstr($checkout_url, '?') ? '&' : '?';
+      return $checkout_url . $sep . 'paydunya=' . urlencode($response->get_error_message());
     }
+
+    $response_decoded = json_decode(wp_remote_retrieve_body($response));
+
+    if (!empty($response_decoded->response_code) && $response_decoded->response_code === '00') {
+      $order = wc_get_order($order_id);
+      $order->add_order_note('PAYDUNYA Token: ' . $response_decoded->token);
+      $order->update_meta_data('_paydunya_token', sanitize_text_field($response_decoded->token));
+      $order->save();
+      return $response_decoded->response_text;
+    }
+
+    $checkout_url = wc_get_checkout_url();
+    $sep = strstr($checkout_url, '?') ? '&' : '?';
+    $error_text = !empty($response_decoded->response_text) ? $response_decoded->response_text : 'Erreur inconnue';
+    return $checkout_url . $sep . 'paydunya=' . urlencode($error_text);
   }
 
 
@@ -430,35 +420,16 @@ class WC_Paydunya extends WC_Payment_Gateway
       $order = wc_get_order($wc_order_id);
 
       try {
-        $ch = curl_init();
-        $master_key = $this->live_master_key;
-        $private_key = "";
-        $url = $this->geturl . $mtoken;
-        $token = "";
+        $wp_response = wp_remote_get($this->geturl . $mtoken, [
+          'headers' => $this->get_api_headers(),
+          'timeout' => 30,
+        ]);
 
-        if ($this->settings['sandbox'] == "yes") {
-          $private_key = $this->test_private_key;
-          $token = $this->test_token;
-        } else {
-          $private_key = $this->live_private_key;
-          $token = $this->live_token;
+        if (is_wp_error($wp_response)) {
+          throw new Exception($wp_response->get_error_message());
         }
 
-        curl_setopt_array($ch, array(
-          CURLOPT_URL => $url,
-          CURLOPT_NOBODY => false,
-          CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
-          CURLOPT_RETURNTRANSFER => true,
-          CURLOPT_SSL_VERIFYPEER => false,
-          CURLOPT_HTTPHEADER => array(
-            "PAYDUNYA-MASTER-KEY: $master_key",
-            "PAYDUNYA-PRIVATE-KEY: $private_key",
-            "PAYDUNYA-TOKEN: $token"
-          ),
-        ));
-
-        $response = curl_exec($ch);
-        $response_decoded = json_decode($response);
+        $response_decoded = json_decode(wp_remote_retrieve_body($wp_response));
 
         $respond_code = $response_decoded->response_code;
 
@@ -550,27 +521,56 @@ class WC_Paydunya extends WC_Payment_Gateway
   public function callback_handler()
   {
     try {
-      if ($_POST['data']['hash'] === hash('sha512', $this->live_master_key)) {
+      $order_id = absint($_POST['data']['custom_data']['order_id'] ?? 0);
+      $status   = sanitize_key($_POST['data']['status'] ?? '');
 
-        if ($_POST['data']['status'] == "completed") {
-          $order = wc_get_order($_POST['data']['custom_data']['order_id']);
-          $order->payment_complete();
-          $order->update_status('completed');
-          $order->add_order_note($this->msg['message']);
-          // wc_update_product_stock($order);
-        }
-        if ($_POST['data']['status'] == "failed") {
-          $order = wc_get_order($_POST['data']['custom_data']['order_id']);
+      if (!$order_id || !in_array($status, ['completed', 'failed'], true)) {
+        wp_die('Données invalides', '', ['response' => 400]);
+      }
 
-          $order->update_status('failed');
-          $order->add_order_note($this->msg['message']);
-          // wc_update_product_stock($order);
-        }
-      } else {
-        die("Cette requête n'a pas été émise par PayDunya");
+      $order = wc_get_order($order_id);
+      if (!$order) {
+        wp_die('Commande introuvable', '', ['response' => 404]);
+      }
+
+      // Idempotency: skip already-terminal orders
+      if (in_array($order->get_status(), ['completed', 'failed', 'refunded', 'cancelled'], true)) {
+        die();
+      }
+
+      // Re-verify payment status via PayDunya API (CVE-2 fix)
+      $paydunya_token = $order->get_meta('_paydunya_token');
+      if (empty($paydunya_token)) {
+        wp_die('Token introuvable', '', ['response' => 400]);
+      }
+
+      $wp_response = wp_remote_get($this->geturl . sanitize_text_field($paydunya_token), [
+        'headers' => $this->get_api_headers(),
+        'timeout' => 30,
+      ]);
+
+      if (is_wp_error($wp_response)) {
+        wp_die('Erreur de vérification PayDunya', '', ['response' => 502]);
+      }
+
+      $confirmed = json_decode(wp_remote_retrieve_body($wp_response));
+
+      if (empty($confirmed->response_code) || $confirmed->response_code !== '00') {
+        $order->update_status('failed', 'IPN reçu mais confirmation PayDunya échouée.');
+        die();
+      }
+
+      $confirmed_status = sanitize_key($confirmed->status ?? '');
+
+      if ($confirmed_status === 'completed') {
+        $order->payment_complete();
+        $order->update_status('completed');
+        $order->add_order_note('Paiement PAYDUNYA confirmé via IPN (re-vérification API).');
+      } elseif ($confirmed_status === 'failed') {
+        $order->update_status('failed', "Paiement échoué confirmé par l'API PayDunya.");
       }
     } catch (Exception $e) {
-      die();
+      error_log('PayDunya callback_handler: ' . $e->getMessage());
     }
 
     die();
