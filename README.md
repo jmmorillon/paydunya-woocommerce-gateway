@@ -100,10 +100,10 @@ __*You can select the radio button next to the PAYDUNYA from the list of payment
 ## == Changelog ==
 
 ## = 2.1.0 =
--   **Sécurité (CVE-1)** : suppression de `CURLOPT_SSL_VERIFYPEER = false`. Les appels vers l'API PayDunya utilisent désormais `wp_remote_post()` / `wp_remote_get()`, qui valident le certificat TLS via le bundle CA de WordPress.
--   **Sécurité (CVE-2)** : le webhook IPN (`callback_handler`) ne se fie plus à un hash statique dérivé de la clé maître. Le statut du paiement est maintenant re-vérifié de façon indépendante en interrogeant l'endpoint `/confirm/{token}` de l'API PayDunya. Protection contre les attaques par rejeu ajoutée (vérification d'idempotence).
--   Refactorisation : ajout de la méthode privée `get_api_headers()` pour centraliser la gestion des clés API sandbox/live.
--   Sanitisation des entrées `$_POST` dans `callback_handler` (`absint`, `sanitize_key`).
+-   **Security (CVE-1)** : removed `CURLOPT_SSL_VERIFYPEER = false`. All PayDunya API calls now use `wp_remote_post()` / `wp_remote_get()`, which validate the TLS certificate via the WordPress CA bundle.
+-   **Security (CVE-2)** : the IPN webhook (`callback_handler`) no longer relies on a static hash derived from the master key. Payment status is now independently re-verified by querying the PayDunya `/confirm/{token}` API endpoint. Replay attack protection added via idempotency check.
+-   Refactoring: added private `get_api_headers()` method to centralise sandbox/live API key logic.
+-   Sanitised `$_POST` inputs in `callback_handler` (`absint`, `sanitize_key`).
 
 ## = 2.0.0 =
 -   Second release
